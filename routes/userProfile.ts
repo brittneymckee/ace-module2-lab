@@ -21,6 +21,160 @@ function favicon () {
   return utils.extractFilename(config.get('application.favicon'))
 }
 
+interface Token {
+  type: 'STRING' | 'NUMBER' | 'BOOLEAN' | 'PLUS' | 'LPAREN' | 'RPAREN'
+  value: any
+}
+
+function safeEval (code: string): any {
+  const tokens: Token[] = []
+  let i = 0
+  while (i < code.length) {
+    const char = code[i]
+
+    if (/\s/.test(char)) {
+      i++
+      continue
+    }
+
+    if (char === '+') {
+      tokens.push({ type: 'PLUS', value: '+' })
+      i++
+      continue
+    }
+
+    if (char === '(') {
+      tokens.push({ type: 'LPAREN', value: '(' })
+      i++
+      continue
+    }
+
+    if (char === ')') {
+      tokens.push({ type: 'RPAREN', value: ')' })
+      i++
+      continue
+    }
+
+    // String literals
+    if (char === "'" || char === '"' || char === '`') {
+      const quote = char
+      let value = ''
+      i++
+      let closed = false
+      while (i < code.length) {
+        if (code[i] === '\\') {
+          if (i + 1 < code.length) {
+            value += code[i + 1]
+            i += 2
+          } else {
+            value += '\\'
+            i++
+          }
+        } else if (code[i] === quote) {
+          closed = true
+          i++
+          break
+        } else {
+          value += code[i]
+          i++
+        }
+      }
+      if (!closed) {
+        throw new Error('Unterminated string literal')
+      }
+      tokens.push({ type: 'STRING', value })
+      continue
+    }
+
+    // Number literals
+    if (/\d/.test(char)) {
+      let numStr = ''
+      while (i < code.length && /[\d.]/.test(code[i])) {
+        numStr += code[i]
+        i++
+      }
+      const num = Number(numStr)
+      if (isNaN(num)) {
+        throw new Error('Invalid number literal: ' + numStr)
+      }
+      tokens.push({ type: 'NUMBER', value: num })
+      continue
+    }
+
+    // Boolean literals
+    if (code.startsWith('true', i)) {
+      tokens.push({ type: 'BOOLEAN', value: true })
+      i += 4
+      continue
+    }
+    if (code.startsWith('false', i)) {
+      tokens.push({ type: 'BOOLEAN', value: false })
+      i += 5
+      continue
+    }
+
+    // Any other character is invalid and unsafe
+    throw new Error('Unexpected character: ' + char)
+  }
+
+  let index = 0
+
+  function peek (): Token | undefined {
+    return tokens[index]
+  }
+
+  function consume (type: string): Token {
+    const token = peek()
+    if (!token || token.type !== type) {
+      throw new Error(`Expected token of type ${type}, got ${token ? token.type : 'EOF'}`)
+    }
+    index++
+    return token
+  }
+
+  function parseTerm (): any {
+    const token = peek()
+    if (!token) {
+      throw new Error('Unexpected end of input')
+    }
+
+    if (token.type === 'STRING' || token.type === 'NUMBER' || token.type === 'BOOLEAN') {
+      index++
+      return token.value
+    }
+
+    if (token.type === 'LPAREN') {
+      consume('LPAREN')
+      const val = parseExpression()
+      consume('RPAREN')
+      return val
+    }
+
+    throw new Error(`Unexpected token: ${token.type}`)
+  }
+
+  function parseExpression (): any {
+    let result = parseTerm()
+    while (true) {
+      const next = peek()
+      if (next && next.type === 'PLUS') {
+        consume('PLUS')
+        const right = parseTerm()
+        result = result + right
+      } else {
+        break
+      }
+    }
+    return result
+  }
+
+  const finalValue = parseExpression()
+  if (index < tokens.length) {
+    throw new Error('Unexpected tokens after expression')
+  }
+  return finalValue
+}
+
 export function getUserProfile () {
   return async (req: Request, res: Response, next: NextFunction) => {
     let template: string
@@ -58,12 +212,12 @@ export function getUserProfile () {
         if (!code) {
           throw new Error('Username is null')
         }
-        username = eval(code) // eslint-disable-line no-eval
+        username = safeEval(code)
       } catch (err) {
-        username = '\\' + username
+        username = '\\\\' + username
       }
     } else {
-      username = '\\' + username
+      username = '\\\\' + username
     }
 
     const themeKey = config.get<string>('application.theme') as keyof typeof themes
